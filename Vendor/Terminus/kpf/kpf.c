@@ -410,6 +410,10 @@ static uint64_t find_cstring(const KPFContext *c, const KPFSegment *segment,
 
 #define KPF_MAX_REFS 64
 
+// Instructions searched backwards from a populateBindIO call for the
+// `ADD X2, SP, #record` that builds its record argument.
+#define KPF_RECORD_SEARCH_WINDOW 64
+
 // Distinct functions holding an ADRP/ADD reference to `target`.
 static unsigned functions_referencing(const KPFCode *code, uint64_t target,
                                       uint64_t *out, unsigned capacity) {
@@ -471,6 +475,9 @@ static int kpf_ane_geometry(KPFContext *c, KPFResult *r) {
     }
 
     // populateAllIOBinds hands populateBindIO a stack record in x2.
+    // Newer kernel builds schedule the record setup earlier than the old
+    // 10-instruction window allowed, so search the whole run of
+    // non-call instructions before each call site.
     uint64_t helper = 0, bind = 0;
     uint32_t recordOffset = 0;
     for (unsigned i = 0; i < nAll && !helper; ++i) {
@@ -484,7 +491,7 @@ static int kpf_ane_geometry(KPFContext *c, KPFResult *r) {
             for (unsigned k = 0; k < n && consistent; ++k) {
                 uint32_t found = 0;
                 int have = 0;
-                for (int back = 1; back <= 10; ++back) {
+                for (int back = 1; back <= KPF_RECORD_SEARCH_WINDOW; ++back) {
                     uint64_t a = sites[k] - 4ull * back;
                     if (a < allFns[i]) break;
                     uint32_t w = insn_at(&code, a);
@@ -506,7 +513,9 @@ static int kpf_ane_geometry(KPFContext *c, KPFResult *r) {
         }
     }
     if (!helper) {
-        return kpf_fail(c, "populateAllIOBinds -> populateBindIO not matched");
+        return kpf_fail(c,
+                        "populateAllIOBinds -> populateBindIO not matched "
+                        "(refs bind=%u all=%u)", nBind, nAll);
     }
 
     // populateBindIO indexes record+0x2c (value) and record+0x1c (size) by
